@@ -56,8 +56,9 @@ jobs:
           - 'v6.5.12'
         # Split the test apps across parallel jobs (see run_testing_worker.py).
         shard:
-          - '1/2'
-          - '2/2'
+          - '1/3'
+          - '2/3'
+          - '3/3'
 
     name: py${{ matrix.python-version }}_tidb${{ matrix.tidb-version }}_django${{ matrix.django-version }}_shard${{ matrix.shard }}
     runs-on: ubuntu-latest
