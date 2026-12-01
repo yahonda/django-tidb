@@ -36,7 +36,8 @@ with open("django_test_apps.txt", "r") as file:
 shard = os.environ.get("DJANGO_TEST_SHARD")
 if shard:
     index, count = (int(n) for n in shard.split("/"))
-    all_apps = all_apps[index - 1 :: count]
+    start = index - 1
+    all_apps = all_apps[start::count]
 
 print("test apps: ", all_apps)
 
