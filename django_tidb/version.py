@@ -12,26 +12,38 @@
 # limitations under the License.
 
 
-# TiDBVersion deal with tidb's version string.
-# Our tidb version string is got from ```select version();```
-# it look like this:
-#    5.7.25-TiDB-v5.1.0-64-gfb0eaf7b4
-# or 5.7.25-TiDB-v5.2.0-alpha-385-g0f0b06ab5
-# or 8.0.11-TiDB-CLOUD.202603.9
-class TiDBVersion:
-    _version = (0, 0, 0)
+def parse_tidb_version(server_info):
+    """
+    Return the TiDB version in `server_info` (the result of SELECT VERSION())
+    as a tuple of integers, or None if it isn't a TiDB version string.
 
-    def match(self, version):
-        version_list = version.split("-")
-        if len(version_list) < 3:
-            return False
+    For example:
 
-        tidb_version_list = (
-            version_list[2].removeprefix("CLOUD.").lstrip("v").split(".")
-        )
-        self._version = tuple(int(x) for x in tidb_version_list)
-        return True
+    - "8.0.11-TiDB-v8.5.8" -> (8, 5, 8)
+    - "5.7.25-TiDB-v5.2.0-alpha-385-g0f0b06ab5" -> (5, 2, 0)
+    - "8.0.11-TiDB-CLOUD.202603.9" -> (202603, 9)
 
-    @property
-    def version(self):
-        return self._version
+    TiDB X versions ("CLOUD.YYYYMM.x", see is_tidb_x_version()) are
+    calendar-based, so compare them only with other TiDB X versions.
+    """
+    parts = server_info.split("-")
+    if len(parts) < 3:
+        return None
+    version = parts[2].removeprefix("CLOUD.").lstrip("v")
+    return tuple(int(x) for x in version.split("."))
+
+
+def is_tidb_x_version(server_info):
+    """
+    Return True if `server_info` (the result of SELECT VERSION()) comes from
+    the TiDB X kernel, which uses calendar-based versions
+    ("CLOUD.YYYYMM.x") instead of semantic versions.
+
+    For example:
+
+    - "8.0.11-TiDB-CLOUD.202603.22" -> True (TiDB Cloud Essential, Premium)
+    - "8.0.11-TiDB-v8.5.8" -> False (self-managed TiDB, TiDB Cloud Dedicated)
+    - "8.0.11-TiDB-v8.5.3-serverless" -> False (TiDB Cloud Starter)
+    """
+    parts = server_info.split("-")
+    return len(parts) >= 3 and parts[2].startswith("CLOUD.")

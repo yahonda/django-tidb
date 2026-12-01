@@ -12,25 +12,19 @@
 # limitations under the License.
 
 import operator
+from functools import cached_property
 
 from django.db.backends.mysql.features import (
     DatabaseFeatures as MysqlDatabaseFeatures,
 )
-from django.utils.functional import cached_property
 
 
 class DatabaseFeatures(MysqlDatabaseFeatures):
-    has_select_for_update = True
-    has_native_uuid_field = False
-    atomic_transactions = False
     supports_atomic_references_rename = False
     can_clone_databases = False
-    can_rollback_ddl = False
     # Unsupported add column and foreign key in single statement
     # https://github.com/pingcap/tidb/issues/45474
     can_create_inline_fk = False
-    order_by_nulls_first = True
-    supports_any_value = True
     create_test_procedure_without_params_sql = None
     create_test_procedure_with_int_param_sql = None
     test_collations = {
@@ -40,37 +34,32 @@ class DatabaseFeatures(MysqlDatabaseFeatures):
     }
 
     minimum_database_version = (5,)
+    # The oldest TiDB X kernel (TiDB Cloud Essential, Premium) whose features
+    # match the self-managed version checks in this class, e.g. table aliases
+    # in FOR UPDATE OF (https://github.com/pingcap/tidb/issues/63035).
+    # TiDB X versions are calendar-based: CLOUD.202603.1 -> (202603, 1).
+    minimum_tidb_x_version = (202603, 1)
 
     @cached_property
     def supports_foreign_keys(self):
-        if self.connection.tidb_version >= (6, 6, 0):
-            return True
-        return False
+        return self.connection.tidb_version >= (6, 6)
 
     @cached_property
     def indexes_foreign_keys(self):
-        if self.connection.tidb_version >= (6, 6, 0):
-            return True
-        return False
+        return self.connection.tidb_version >= (6, 6)
 
     @cached_property
     def supports_transactions(self):
         # https://code.djangoproject.com/ticket/28263
-        if self.connection.tidb_version >= (6, 2, 0):
-            return True
-        return False
+        return self.connection.tidb_version >= (6, 2)
 
     @cached_property
     def uses_savepoints(self):
-        if self.connection.tidb_version >= (6, 2, 0):
-            return True
-        return False
+        return self.connection.tidb_version >= (6, 2)
 
     @cached_property
     def can_release_savepoints(self):
-        if self.connection.tidb_version >= (6, 2, 0):
-            return True
-        return False
+        return self.connection.tidb_version >= (6, 2)
 
     @cached_property
     def django_test_skips(self):
@@ -299,33 +288,7 @@ class DatabaseFeatures(MysqlDatabaseFeatures):
 
     @cached_property
     def can_introspect_foreign_keys(self):
-        if self.connection.tidb_version >= (6, 6, 0):
-            return True
-        return False
-
-    @cached_property
-    def can_return_columns_from_insert(self):
-        return False
-
-    can_return_rows_from_bulk_insert = property(
-        operator.attrgetter("can_return_columns_from_insert")
-    )
-
-    @cached_property
-    def has_zoneinfo_database(self):
-        return self.connection.tidb_server_data["has_zoneinfo_database"]
-
-    @cached_property
-    def is_sql_auto_is_null_enabled(self):
-        return self.connection.tidb_server_data["sql_auto_is_null"]
-
-    @cached_property
-    def supports_over_clause(self):
-        return True
-
-    supports_frame_range_fixed_distance = property(
-        operator.attrgetter("supports_over_clause")
-    )
+        return self.connection.tidb_version >= (6, 6)
 
     @cached_property
     def supports_column_check_constraints(self):
@@ -350,12 +313,10 @@ class DatabaseFeatures(MysqlDatabaseFeatures):
         return False
 
     @cached_property
-    def has_select_for_update_nowait(self):
-        return False
-
-    @cached_property
     def has_select_for_update_of(self):
-        return False
+        # FOR UPDATE OF accepts table aliases since TiDB v8.5.6.
+        # https://github.com/pingcap/tidb/issues/63035
+        return self.connection.tidb_version >= (8, 5, 6)
 
     @cached_property
     def supports_explain_analyze(self):
@@ -366,19 +327,8 @@ class DatabaseFeatures(MysqlDatabaseFeatures):
         return {"TRADITIONAL", "ROW", "BRIEF", "DOT", "TIDB_JSON"}
 
     @cached_property
-    def ignores_table_name_case(self):
-        return self.connection.tidb_server_data["lower_case_table_names"]
-
-    @cached_property
-    def supports_default_in_lead_lag(self):
-        return True
-
-    @cached_property
     def supports_json_field(self):
-        return self.connection.tidb_version >= (
-            6,
-            3,
-        )
+        return self.connection.tidb_version >= (6, 3)
 
     @cached_property
     def can_introspect_json_field(self):
@@ -390,7 +340,4 @@ class DatabaseFeatures(MysqlDatabaseFeatures):
 
     @cached_property
     def supports_expression_indexes(self):
-        return self.connection.tidb_version >= (
-            5,
-            1,
-        )
+        return self.connection.tidb_version >= (5, 1)

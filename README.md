@@ -54,22 +54,53 @@ To install django-tidb, you need to select the version that corresponds with you
 Set `'ENGINE': 'django_tidb'` in your settings to this:
 
 ```python
+import os
+
 DATABASES = {
     'default': {
         'ENGINE': 'django_tidb',
         'NAME': 'django',
-        'USER': 'root',
-        'PASSWORD': '',
-        'HOST': '127.0.0.1',
+        'USER': os.environ['TIDB_USER'],
+        'PASSWORD': os.environ['TIDB_PASSWORD'],
+        'HOST': os.environ['TIDB_HOST'],
         'PORT': 4000,
     },
 }
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 ```
 
+> **Note**
+>
+> Connect with a dedicated database user that has only the privileges your application needs, not `root`. Keep the password out of `settings.py`, for example in an environment variable as shown above.
+
+- [Connecting over TLS](#connecting-over-tls)
 - [AUTO_RANDOM](#using-auto_random)
 - [AUTO_ID_CACHE](#using-auto_id_cache)
 - [Vector (Beta)](#vector-beta)
+
+### Connecting over TLS
+
+Use TLS when the connection to TiDB leaves the local host. TiDB Cloud Starter and Essential require TLS for public endpoint connections. With mysqlclient, set `ssl_mode` and the CA certificate in `OPTIONS`:
+
+```python
+DATABASES = {
+    'default': {
+        'ENGINE': 'django_tidb',
+        ...
+        'OPTIONS': {
+            'ssl_mode': 'VERIFY_IDENTITY',
+            'ssl': {'ca': '/etc/ssl/certs/ca-certificates.crt'},
+        },
+    },
+}
+```
+
+`VERIFY_IDENTITY` encrypts the connection and also checks that the server certificate is valid for the host name. The CA certificate path depends on your OS (for example `/etc/ssl/cert.pem` on macOS).
+
+For TiDB Cloud Dedicated, download the cluster's CA certificate from the TiDB Cloud console and set it as `ca` instead of the system CA bundle.
+
+For details, see [TLS Connections to TiDB Cloud Starter or Essential](https://docs.pingcap.com/tidbcloud/secure-connections-to-serverless-clusters/) and [TLS Connections to TiDB Cloud Dedicated](https://docs.pingcap.com/tidbcloud/tidb-cloud-tls-connect-to-dedicated/).
+
 
 ### Using `AUTO_RANDOM`
 
@@ -211,25 +242,64 @@ Test.objects.alias(distance=CosineDistance('embedding', [3, 1, 2])).filter(dista
 - TiDB 6.2 and newer. TiDB before v6.2.0 does not support `SAVEPOINT`, which
   Django 4.2 and newer rely on. CI tests the
   [LTS releases](https://www.pingcap.com/tidb-release-support-policy/) from v6.5.
+- TiDB Cloud (see [TiDB Cloud release notes](https://docs.pingcap.com/releases/tidb-cloud/)):
+  - Starter, Essential instances created before June 30, 2026, and Dedicated
+    report TiDB versions such as `v8.5.8`, the same as self-managed TiDB.
+  - Premium and Essential instances created on or after June 30, 2026 run the
+    TiDB X kernel, which reports calendar-based versions such as
+    `CLOUD.202603.22`. TiDB X `CLOUD.202603.1` and newer is supported.
+    django-tidb warns when it connects to an older TiDB X kernel.
 - Django 6.0. For other Django versions, use the matching django-tidb release
   (see [Installing django-tidb](#installing-django-tidb)).
 - Python 3.12 and newer, as required by Django 6.0.
 
 ## Test
 
-create your virtualenv with:
+Create your virtualenv with:
 
 ```bash
 $ python -m venv .venv
 $ source .venv/bin/activate
 ```
 
-you can use the command `deactivate` to exit from the virtual environment.
+You can use the command `deactivate` to exit from the virtual environment.
 
-run all integration tests.
+### Start TiDB
+
+The tests connect to TiDB at `127.0.0.1:4000` as `root` without a password (see `tidb_settings.py`; set `TIDB_HOST`, `TIDB_PORT`, `TIDB_USER` and `TIDB_PASSWORD` to use another server). Start a local cluster with the same script that CI uses:
 
 ```bash
-$ DJANGO_VERSION=6.0 python run_testing_worker.py
+$ .github/actions/setup-tidb/start-tidb.sh v8.5.8
+```
+
+The script starts PD, TiKV and TiDB with [`tiup playground`](https://docs.pingcap.com/tidb/stable/tiup-playground/) in the background and applies the TiDB settings the test suite needs. It installs TiUP first if `tiup` is not on your `PATH`, and it needs the `mysql` command-line client. The playground log is written to `/tmp/tiup-playground.log`.
+
+The vector tests also need TiFlash. Pass the number of TiFlash nodes as the second argument:
+
+```bash
+$ .github/actions/setup-tidb/start-tidb.sh v8.5.8 1
+```
+
+To stop the cluster:
+
+```bash
+$ pkill -f "tiup playground"
+```
+
+### Run the tests
+
+Run all integration tests:
+
+```bash
+$ DJANGO_VERSION=6.0.10 python run_testing_worker.py
+```
+
+`DJANGO_VERSION` is a tag or branch of [django/django](https://github.com/django/django), which is cloned into `django_tests_dir`. Use the latest patch release of the Django series: `6.0` would check out 6.0.0.
+
+`run_testing_worker.py` runs every test app listed in `django_test_apps.txt`, one at a time. To run only some of them, call `django_test_suite.sh` with `DJANGO_TEST_APPS`:
+
+```bash
+$ DJANGO_TEST_APPS="basic delete" DJANGO_VERSION=6.0.10 bash django_test_suite.sh
 ```
 
 ## Migrate from previous versions
