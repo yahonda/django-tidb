@@ -17,6 +17,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  LANG: en_US.utf-8
+
 jobs:
   tests:
     # Scheduled runs only in the main repository, not in forks.
@@ -35,15 +38,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
+          activate-environment: true
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install tox tox-gh-actions
           sudo apt-get update
           sudo apt-get install -y libmemcached-dev zlib1g-dev
 
@@ -59,7 +61,7 @@ jobs:
           tidb-version: nightly
 
       - name: Run tests
-        run: tox
+        run: python run_testing_worker.py
         env:
           DJANGO_VERSION: ${{ steps.django.outputs.version }}
           # Run every test app even if one fails, to see all failures on
