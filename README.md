@@ -260,10 +260,10 @@ Test.objects.alias(distance=CosineDistance('embedding', [3, 1, 2])).filter(dista
 
 ## Test
 
-Create your virtualenv with:
+The tests and lint use [uv](https://docs.astral.sh/uv/). Create your virtualenv with:
 
 ```bash
-$ python -m venv .venv
+$ uv venv
 $ source .venv/bin/activate
 ```
 
@@ -305,6 +305,13 @@ $ DJANGO_VERSION=main python run_testing_worker.py
 
 ```bash
 $ DJANGO_TEST_APPS="basic delete" DJANGO_VERSION=main bash django_test_suite.sh
+```
+
+### Lint
+
+```bash
+$ uvx flake8==7.5.0 --max-line-length 130 django_tidb tests *py
+$ uvx black==26.10.1 --diff --check django_tidb tests *py
 ```
 
 ## Migrate from previous versions
