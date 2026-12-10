@@ -38,6 +38,9 @@ jobs:
 
       - name: Run lint
         run: |
+          # Show the versions, since the latest releases are installed.
+          flake8 --version
+          black --version
           flake8 --max-line-length 130 django_tidb tests *py
           black --diff --check django_tidb tests *py
 
