@@ -309,9 +309,12 @@ $ DJANGO_TEST_APPS="basic delete" DJANGO_VERSION=main bash django_test_suite.sh
 
 ### Lint
 
+The versions of the lint tools are in the `lint` dependency group in `pyproject.toml`:
+
 ```bash
-$ uvx flake8==7.5.0 --max-line-length 130 django_tidb tests *py
-$ uvx black==26.10.1 --diff --check django_tidb tests *py
+$ uv pip install --group lint
+$ flake8 --max-line-length 130 django_tidb tests *py
+$ black --diff --check django_tidb tests *py
 ```
 
 ## Migrate from previous versions

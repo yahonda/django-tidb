@@ -31,12 +31,15 @@ jobs:
         with:
           # Keep in sync with the newest version in the tests matrix.
           python-version: '3.15'
+          activate-environment: true
 
-      # Keep the versions in sync with "Lint" in README.md.
+      - name: Install dependencies
+        run: uv pip install --group lint
+
       - name: Run lint
         run: |
-          uvx flake8==7.5.0 --max-line-length 130 django_tidb tests *py
-          uvx black==26.10.1 --diff --check django_tidb tests *py
+          flake8 --max-line-length 130 django_tidb tests *py
+          black --diff --check django_tidb tests *py
 
   tests:
     # Scheduled runs only in the main repository, not in forks.
