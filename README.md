@@ -78,6 +78,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 - [AUTO_RANDOM](#using-auto_random)
 - [AUTO_ID_CACHE](#using-auto_id_cache)
 - [Clustered indexes](#using-clustered-indexes)
+- [Avoiding write hotspots](#avoiding-write-hotspots)
 - [TTL](#using-ttl)
 - [TiFlash replicas](#using-tiflash-replicas)
 - [Vector (Beta)](#vector-beta)
@@ -189,6 +190,8 @@ class MyModel(models.Model):
         tidb_clustered_index = False
 ```
 
+A nonclustered primary key can save space if the primary key is larger than 64 bits, such as a `UUIDField`, and the table has several other indexes. TiDB then stores the rows in the order of an internal row ID, so also see [Avoiding write hotspots](#avoiding-write-hotspots).
+
 `True` creates the table with `CLUSTERED` and `False` with `NONCLUSTERED`. Without the option, the [`tidb_enable_clustered_index`](https://docs.pingcap.com/tidb/stable/system-variables#tidb_enable_clustered_index-new-in-v50) system variable of TiDB decides.
 
 But there are some limitations:
@@ -197,6 +200,32 @@ But there are some limitations:
 - `BigAutoRandomField` needs a clustered index, so it can't be used with `tidb_clustered_index = False`.
 - A migration can move the primary key to another field only if the table has a nonclustered primary key.
 - The tables that Django creates for a `ManyToManyField` don't have the option. To set it, define the table as a model and use it as `through`.
+
+### Avoiding write hotspots
+
+A new table has a single Region, and rows with consecutive IDs go to the same Region, so a table with many inserts can overload one TiKV node. [`AUTO_RANDOM`](#using-auto_random) scatters the values of the primary key. For a table with a nonclustered primary key, [`SHARD_ROW_ID_BITS`](https://docs.pingcap.com/tidb/stable/shard-row-id-bits) scatters the internal row ID. With both, [`PRE_SPLIT_REGIONS`](https://docs.pingcap.com/tidb/stable/sql-statement-split-region#pre_split_regions) can split the table into several Regions when it's created:
+
+```python
+from django.db import models
+from django_tidb.fields import BigAutoRandomField
+
+class Event(models.Model):
+    id = BigAutoRandomField(primary_key=True, shard_bits=5, range=64)
+
+    class Meta:
+        tidb_pre_split_regions = 3
+
+class Log(models.Model):
+    class Meta:
+        tidb_clustered_index = False
+        tidb_shard_row_id_bits = 4
+        tidb_pre_split_regions = 3
+```
+
+- `tidb_shard_row_id_bits`: the row IDs are scattered over 2 to the power of this value shards, 16 for `4`. It needs a nonclustered primary key.
+- `tidb_pre_split_regions`: the table is split into 2 to the power of this value Regions, 8 for `3`. It can't be larger than `shard_bits` of the `BigAutoRandomField` or `tidb_shard_row_id_bits`. TiDB ignores such values without an error, so `manage.py check` reports them as `django_tidb.E010`.
+
+Both must be integers between 0 and 15, and only affect the table creation. After that they will be ignored even if you change them.
 
 ### Using `TTL`
 
@@ -351,6 +380,7 @@ Test.objects.alias(distance=CosineDistance('embedding', [3, 1, 2])).filter(dista
 - `django_tidb.E007`: A table can have only one TTL.
 - `django_tidb.E008`: TiDB doesn't support TTL on a table that a foreign key refers to.
 - `django_tidb.E009`: A table can have only one `TiFlashReplica`.
+- `django_tidb.E010`: `tidb_pre_split_regions` has no effect on the table, or is larger than the shard bits.
 
 ## Supported versions
 
