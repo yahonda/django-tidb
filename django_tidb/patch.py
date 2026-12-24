@@ -14,16 +14,18 @@
 from django.db.models import options
 from django.db.migrations import state
 
+TIDB_OPTIONS = ("tidb_auto_id_cache", "tidb_clustered_index")
+
 
 def patch_model_options():
-    # Patch `tidb_auto_id_cache` to options.DEFAULT_NAMES,
-    # so that user can define it in model's Meta class.
-    options.DEFAULT_NAMES += ("tidb_auto_id_cache",)
+    # Patch the options of TiDB to options.DEFAULT_NAMES,
+    # so that user can define them in model's Meta class.
+    options.DEFAULT_NAMES += TIDB_OPTIONS
     # Because Django named import DEFAULT_NAMES in migrations,
     # so we need to patch it again here.
-    # Django will record `tidb_auto_id_cache` in migration files,
-    # and then restore it when applying migrations.
-    state.DEFAULT_NAMES += ("tidb_auto_id_cache",)
+    # Django will record the options in migration files,
+    # and then restore them when applying migrations.
+    state.DEFAULT_NAMES += TIDB_OPTIONS
 
 
 def monkey_patch():
