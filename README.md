@@ -243,9 +243,11 @@ Test.objects.alias(distance=CosineDistance('embedding', [3, 1, 2])).filter(dista
 
 ## Supported versions
 
-- TiDB 6.2 and newer. TiDB before v6.2.0 does not support `SAVEPOINT`, which
-  Django 4.2 and newer rely on. CI tests the
-  [LTS releases](https://www.pingcap.com/tidb-release-support-policy/) from v6.5.
+- TiDB 6.5 and newer. CI tests the TiDB releases supported under the
+  [TiDB release support policy](https://www.pingcap.com/tidb-release-support-policy/),
+  and django-tidb supports the ones that pass. The minimum is raised some time
+  after the oldest one reaches the end of its support (EOL). Connecting to an
+  older TiDB raises `NotSupportedError`.
 - TiDB Cloud (see [TiDB Cloud release notes](https://docs.pingcap.com/releases/tidb-cloud/)):
   - Starter, Essential instances created before June 30, 2026, and Dedicated
     report TiDB versions such as `v8.5.8`, the same as self-managed TiDB.
@@ -296,15 +298,21 @@ $ pkill -f "tiup playground"
 Run all integration tests:
 
 ```bash
-$ DJANGO_VERSION=main python run_testing_worker.py
+$ python run_testing_worker.py
 ```
 
-`DJANGO_VERSION` is a tag or branch of [django/django](https://github.com/django/django), which is cloned into `django_tests_dir`. On a `stable/X.Y.x` branch, use the latest patch release of that Django series, for example `6.1.3`: `6.1` would check out 6.1.0.
+The tests run against the latest commit of Django's `main` branch, which is fetched into `django_tests_dir`. `django_test_suite.sh` prints the commit it tests. To test another branch, a tag or a full 40-character commit hash of [django/django](https://github.com/django/django), set `DJANGO_VERSION`, for example to a commit on Django's `main` branch:
+
+```bash
+$ DJANGO_VERSION=772fe0ac781c31cba6827337dcaeb7f08b7473b2 python run_testing_worker.py
+```
+
+On a `stable/X.Y.x` branch, the default is the Django release in `.github/django/requirements.txt`, the latest patch release of that Django series.
 
 `run_testing_worker.py` runs every test app listed in `django_test_apps.txt`, one at a time. To run only some of them, call `django_test_suite.sh` with `DJANGO_TEST_APPS`:
 
 ```bash
-$ DJANGO_TEST_APPS="basic delete" DJANGO_VERSION=main bash django_test_suite.sh
+$ DJANGO_TEST_APPS="basic delete" bash django_test_suite.sh
 ```
 
 ### Lint
@@ -326,6 +334,5 @@ Releases on PyPI before 3.0.0 are published from repository https://github.com/b
 ## Known issues
 
 - TiDB before v6.6.0 does not support FOREIGN KEY constraints([#18209](https://github.com/pingcap/tidb/issues/18209)).
-- TiDB before v6.2.0 does not support SAVEPOINT([#6840](https://github.com/pingcap/tidb/issues/6840)).
 - TiDB enforces CHECK constraints only on v7.2.0 or later with the global variable [`tidb_enable_check_constraint`](https://docs.pingcap.com/tidb/stable/system-variables#tidb_enable_check_constraint-new-in-v720) set to `ON`. It is `OFF` by default, also on TiDB Cloud. Otherwise, Django doesn't create the `CheckConstraint`s in `Meta.constraints` and reports `models.W027`. Turning the variable on later doesn't add the constraints to tables that already exist.
 - TiDB has limited support for default value expressions, please refer to the [documentation](https://docs.pingcap.com/tidb/dev/data-type-default-values#specify-expressions-as-default-values).
