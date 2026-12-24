@@ -77,6 +77,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 - [Connecting over TLS](#connecting-over-tls)
 - [AUTO_RANDOM](#using-auto_random)
 - [AUTO_ID_CACHE](#using-auto_id_cache)
+- [Clustered indexes](#using-clustered-indexes)
 - [TTL](#using-ttl)
 - [TiFlash replicas](#using-tiflash-replicas)
 - [Vector (Beta)](#vector-beta)
@@ -175,6 +176,27 @@ But there are some limitations:
 - `tidb_auto_id_cache` can only affect the table creation, after that it will be ignored even if you change it.
 - `tidb_auto_id_cache` only affects the `AUTO_INCREMENT` column.
 - `tidb_auto_id_cache` must be an integer, such as `1`, not a string such as `"1"`. Django records the value in migration files as written, so if a migration file has it as a string, change it to an integer there too.
+
+### Using clustered indexes
+
+TiDB stores the rows of a table in the order of its primary key if the primary key is a [clustered index](https://docs.pingcap.com/tidb/stable/clustered-indexes), which is the default. To create a table with a nonclustered primary key, set `tidb_clustered_index` to `False` in the model's `Meta` class:
+
+```python
+class MyModel(models.Model):
+    title = models.CharField(max_length=200)
+
+    class Meta:
+        tidb_clustered_index = False
+```
+
+`True` creates the table with `CLUSTERED` and `False` with `NONCLUSTERED`. Without the option, the [`tidb_enable_clustered_index`](https://docs.pingcap.com/tidb/stable/system-variables#tidb_enable_clustered_index-new-in-v50) system variable of TiDB decides.
+
+But there are some limitations:
+
+- `tidb_clustered_index` only affects the table creation. After that it will be ignored even if you change it, because TiDB can't change it for an existing table.
+- `BigAutoRandomField` needs a clustered index, so it can't be used with `tidb_clustered_index = False`.
+- A migration can move the primary key to another field only if the table has a nonclustered primary key.
+- The tables that Django creates for a `ManyToManyField` don't have the option. To set it, define the table as a model and use it as `through`.
 
 ### Using `TTL`
 
