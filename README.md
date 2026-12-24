@@ -81,6 +81,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 - [Avoiding write hotspots](#avoiding-write-hotspots)
 - [TTL](#using-ttl)
 - [TiFlash replicas](#using-tiflash-replicas)
+- [Cached tables](#using-cached-tables)
 - [Vector (Beta)](#vector-beta)
 
 ### Connecting over TLS
@@ -300,6 +301,55 @@ Before you use TiFlash replicas, note the following:
 - `VectorIndex` needs a TiFlash replica, and sets the number of replicas to 1 when the index is created. Don't set `count` to `0` for a table with a vector index: TiDB doesn't report an error.
 - Other databases ignore the `TiFlashReplica`.
 
+### Using cached tables
+
+TiDB can keep a small table that is read often and rarely changed in the memory of the TiDB servers, as a [cached table](https://docs.pingcap.com/tidb/stable/cached-tables). To do so, add a `CachedTable` to `Meta.constraints` of the model:
+
+```python
+from django.db import models
+from django_tidb.constraints import CachedTable
+
+class Country(models.Model):
+    name = models.CharField(max_length=100)
+
+    class Meta:
+        constraints = [
+            CachedTable(name="country_cache"),
+        ]
+```
+
+`name` is required by Django. TiDB doesn't store it. Removing the `CachedTable` from the model changes the table back to a normal table.
+
+Adding or removing a `CachedTable` must be the only operation of a migration. Otherwise, `migrate` stops with an error before it changes anything. TiDB can't roll back DDL, so a migration with several changes could fail halfway. `makemigrations` can put the `CachedTable` into the same migration as other changes, for example into the `options` of `CreateModel` for a new model. Move it to an `AddConstraint` in a migration of its own then.
+
+TiDB doesn't support any other DDL on a cached table, and django-tidb doesn't change the table to a normal table for you. To change a cached table, write three migrations. Otherwise, `migrate` fails with error 8242, such as `'Alter Table' is unsupported on cache tables.`
+
+```python
+# 0003_uncache_country.py
+operations = [
+    migrations.RemoveConstraint("country", "country_cache"),
+]
+
+# 0004_country_code.py
+operations = [
+    migrations.AddField("country", "code", models.CharField(default="", max_length=2)),
+]
+
+# 0005_cache_country.py
+operations = [
+    migrations.AddConstraint("country", CachedTable(name="country_cache")),
+]
+```
+
+Before you use cached tables, note the following:
+
+- To delete the model, remove the `CachedTable` in a migration before it.
+- Some operations change several tables: changing the type of a primary key or renaming a model also changes the tables whose foreign keys refer to it, and deleting a model also drops the tables of its `ManyToManyField`s. If TiDB would fail on a cached table after the first change, `migrate` stops before it changes anything.
+- Don't squash the migrations that add or remove the `CachedTable`. `migrate` would stop at the squashed migration.
+- The table can't be larger than 64 MiB.
+- Writes to the table can take seconds. See [`tidb_table_cache_lease`](https://docs.pingcap.com/tidb/stable/system-variables#tidb_table_cache_lease-new-in-v600).
+- Other databases ignore the `CachedTable`.
+
 ### Vector (Beta)
 
 TiDB supports the vector data type on TiDB Cloud, and on TiDB Self-Managed from v8.4.0 (experimental). See [Vector Search Overview](https://docs.pingcap.com/tidb/stable/vector-search-overview/).
@@ -381,6 +431,7 @@ Test.objects.alias(distance=CosineDistance('embedding', [3, 1, 2])).filter(dista
 - `django_tidb.E008`: TiDB doesn't support TTL on a table that a foreign key refers to.
 - `django_tidb.E009`: A table can have only one `TiFlashReplica`.
 - `django_tidb.E010`: `tidb_pre_split_regions` has no effect on the table, or is larger than the shard bits.
+- `django_tidb.E011`: A table can have only one `CachedTable`.
 
 ## Supported versions
 

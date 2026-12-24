@@ -17,11 +17,16 @@ from django.core import checks
 from django.core.management.base import CommandError
 from django.db import DatabaseError, connections
 from django.db.backends.ddl_references import Columns, Statement, Table
-from django.db.migrations import CreateModel
+from django.db.migrations import (
+    AddConstraint,
+    CreateModel,
+    RemoveConstraint,
+    SeparateDatabaseAndState,
+)
 from django.db.models import BaseConstraint
 from django.db.models.signals import pre_migrate
 
-__all__ = ["TTL", "TiFlashReplica"]
+__all__ = ["TTL", "CachedTable", "TiFlashReplica"]
 
 
 class TableOption(BaseConstraint):
@@ -338,6 +343,78 @@ class TiFlashReplica(TableOption):
         )
 
 
+class CachedTable(TableOption):
+    """
+    Keep the table in the memory of the TiDB servers.
+
+        class Meta:
+            constraints = [CachedTable(name="country_cache")]
+
+    This is for small tables that are read often and rarely changed. TiDB
+    doesn't support other DDL on a cached table, so remove the CachedTable
+    before a migration that changes the table, and add it again after it. Each
+    of these changes needs a migration of its own. See check_cached_tables().
+    """
+
+    # The schema editor calls add_constraint() at the end of create_model().
+    add_after_create_model = True
+
+    def constraint_sql(self, model, schema_editor):
+        return None
+
+    def create_sql(self, model, schema_editor):
+        if not self._is_tidb(schema_editor.connection):
+            return None
+        # Django defers creating indexes and foreign keys to the end of the
+        # migration. That would fail on a cached table, so create them now.
+        table = model._meta.db_table
+        deferred_sql = schema_editor.deferred_sql[:]
+        schema_editor.deferred_sql[:] = []
+        for sql in deferred_sql:
+            if isinstance(sql, Statement) and sql.references_table(table):
+                schema_editor.execute(sql, None)
+            else:
+                schema_editor.deferred_sql.append(sql)
+        return self._alter_table_sql(model, schema_editor, "CACHE")
+
+    def remove_sql(self, model, schema_editor):
+        if not self._is_tidb(schema_editor.connection):
+            return None
+        return self._alter_table_sql(model, schema_editor, "NOCACHE")
+
+    @staticmethod
+    def _alter_table_sql(model, schema_editor, option):
+        return Statement(
+            "ALTER TABLE %(table)s %(option)s",
+            table=Table(model._meta.db_table, schema_editor.quote_name),
+            option=option,
+        )
+
+    def check(self, model, connection):
+        if not self._is_tidb(connection):
+            return []
+        # Removing one of them would change the table to a normal table.
+        caches = [c for c in model._meta.constraints if isinstance(c, CachedTable)]
+        if len(caches) < 2 or caches[0] is not self:
+            return []
+        return [
+            checks.Error(
+                "A table can have only one CachedTable, but the model has %d: %s."
+                % (len(caches), ", ".join("'%s'" % c.name for c in caches)),
+                obj=model,
+                id="django_tidb.E011",
+            )
+        ]
+
+    def __eq__(self, other):
+        if isinstance(other, CachedTable):
+            return self.name == other.name
+        return super().__eq__(other)
+
+    def __repr__(self):
+        return "<%s: name=%r>" % (self.__class__.__qualname__, self.name)
+
+
 def check_tiflash_nodes(sender, using, plan, **kwargs):
     """
     Stop migrate before it changes anything if there are too few TiFlash nodes.
@@ -378,6 +455,62 @@ def _get_added_replicas(operations):
                     yield constraint
 
 
-# Migrations with a TiFlashReplica import this module, so the receiver is
-# connected when it's needed.
+def check_cached_tables(sender, using, plan, apps, **kwargs):
+    """
+    Stop migrate before it changes anything if a migration changes a
+    CachedTable together with something else.
+
+    TiDB can't roll back DDL. If only one of the changes succeeded, the
+    migration could neither be applied again nor reversed.
+    """
+    if not TableOption._is_tidb(connections[using]):
+        return
+    # RemoveConstraint only has the name of the constraint.
+    names = {
+        constraint.name
+        for model in apps.get_models()
+        if model._meta.app_label == sender.label
+        for constraint in model._meta.constraints
+        if isinstance(constraint, CachedTable)
+    }
+    mixed = []
+    for migration, backwards in plan:
+        # The signal is sent for each app.
+        if migration.app_label != sender.label or backwards:
+            continue
+        operations = list(_get_database_operations(migration.operations))
+        changes = 0
+        for operation in operations:
+            added = []
+            if isinstance(operation, CreateModel):
+                added = operation.options.get("constraints", ())
+                # CREATE TABLE is a change as well.
+                changes += any(isinstance(c, CachedTable) for c in added)
+            elif isinstance(operation, AddConstraint):
+                added = [operation.constraint]
+            elif isinstance(operation, RemoveConstraint):
+                changes += operation.name in names
+            cached = {c.name for c in added if isinstance(c, CachedTable)}
+            names |= cached
+            changes += len(cached)
+        if changes and (changes > 1 or len(operations) > 1):
+            mixed.append("%s.%s" % (migration.app_label, migration.name))
+    if mixed:
+        raise CommandError(
+            "Adding or removing a CachedTable must be the only operation of a "
+            "migration. Split these migrations: %s." % ", ".join(mixed)
+        )
+
+
+def _get_database_operations(operations):
+    for operation in operations:
+        if isinstance(operation, SeparateDatabaseAndState):
+            yield from _get_database_operations(operation.database_operations)
+        else:
+            yield operation
+
+
+# Migrations with these constraints import this module, so the receivers are
+# connected when they're needed.
 pre_migrate.connect(check_tiflash_nodes, dispatch_uid="django_tidb.check_tiflash_nodes")
+pre_migrate.connect(check_cached_tables, dispatch_uid="django_tidb.check_cached_tables")
