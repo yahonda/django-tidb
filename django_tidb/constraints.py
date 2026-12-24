@@ -21,7 +21,7 @@ from django.db.migrations import CreateModel, SeparateDatabaseAndState
 from django.db.models import BaseConstraint
 from django.db.models.signals import pre_migrate
 
-__all__ = ["TTL", "TiFlashReplica"]
+__all__ = ["TTL", "ShardRowIdBits", "TiFlashReplica"]
 
 
 class TableOption(BaseConstraint):
@@ -334,6 +334,95 @@ class TiFlashReplica(TableOption):
         return "<%s: count=%r name=%r>" % (
             self.__class__.__qualname__,
             self.count,
+            self.name,
+        )
+
+
+def is_shard_bits(value):
+    """Return whether TiDB takes the value as it is for a number of shard bits."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 15
+
+
+class ShardRowIdBits(TableOption):
+    """
+    Scatter the internal row IDs of a table with a nonclustered primary key.
+
+        class Meta:
+            tidb_clustered_index = False
+            constraints = [ShardRowIdBits(bits=4, name="log_shard")]
+
+    The schema editor puts it into CREATE TABLE. ALTER TABLE is only for
+    existing tables. Removing the ShardRowIdBits from the model sets it to 0.
+    """
+
+    sql_set_bits = "ALTER TABLE %(table)s SHARD_ROW_ID_BITS = %(bits)s"
+
+    def __init__(self, *, bits, name):
+        # TiDB uses 15 for larger values, without an error.
+        if not is_shard_bits(bits):
+            raise ValueError("ShardRowIdBits.bits must be an integer between 0 and 15.")
+        super().__init__(name=name)
+        self.bits = bits
+
+    def constraint_sql(self, model, schema_editor):
+        # See DatabaseSchemaEditor.table_sql().
+        return None
+
+    def create_sql(self, model, schema_editor):
+        if not self._is_tidb(schema_editor.connection):
+            return None
+        # Django changes a constraint by removing it and adding it again. Use a
+        # single statement for that, so that the table keeps its shard bits if
+        # TiDB rejects the new number.
+        self._drop_deferred_sql(model, schema_editor, self.sql_set_bits)
+        return self._set_bits_sql(model, schema_editor, self.bits)
+
+    def remove_sql(self, model, schema_editor):
+        if self._is_tidb(schema_editor.connection):
+            # Run it at the end of the migration, unless create_sql() cancels
+            # it.
+            schema_editor.deferred_sql.append(
+                self._set_bits_sql(model, schema_editor, 0)
+            )
+        return None
+
+    def _set_bits_sql(self, model, schema_editor, bits):
+        return Statement(
+            self.sql_set_bits,
+            table=Table(model._meta.db_table, schema_editor.quote_name),
+            bits=bits,
+        )
+
+    def check(self, model, connection):
+        if not self._is_tidb(connection):
+            return []
+        # Only one of them would take effect.
+        options = [c for c in model._meta.constraints if isinstance(c, ShardRowIdBits)]
+        if len(options) < 2 or options[0] is not self:
+            return []
+        return [
+            checks.Error(
+                "A table can have only one ShardRowIdBits, but the model has %d: %s."
+                % (len(options), ", ".join("'%s'" % o.name for o in options)),
+                obj=model,
+                id="django_tidb.E011",
+            )
+        ]
+
+    def deconstruct(self):
+        path, args, kwargs = super().deconstruct()
+        kwargs["bits"] = self.bits
+        return path, args, kwargs
+
+    def __eq__(self, other):
+        if isinstance(other, ShardRowIdBits):
+            return self.name == other.name and self.bits == other.bits
+        return super().__eq__(other)
+
+    def __repr__(self):
+        return "<%s: bits=%r name=%r>" % (
+            self.__class__.__qualname__,
+            self.bits,
             self.name,
         )
 

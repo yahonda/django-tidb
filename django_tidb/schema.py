@@ -15,6 +15,8 @@ from django.db.backends.mysql.schema import (
     DatabaseSchemaEditor as MysqlDatabaseSchemaEditor,
 )
 
+from .constraints import ShardRowIdBits, is_shard_bits
+
 
 class DatabaseSchemaEditor(MysqlDatabaseSchemaEditor):
     # Unsupported add column and foreign key in single statement
@@ -102,4 +104,18 @@ class DatabaseSchemaEditor(MysqlDatabaseSchemaEditor):
                     % (tidb_auto_id_cache,)
                 )
             sql += " AUTO_ID_CACHE %d" % tidb_auto_id_cache
+        # TiDB ignores PRE_SPLIT_REGIONS unless SHARD_ROW_ID_BITS is set in the
+        # same statement, so it can't be set with ALTER TABLE afterwards.
+        for constraint in model._meta.constraints:
+            if isinstance(constraint, ShardRowIdBits):
+                sql += " SHARD_ROW_ID_BITS %d" % constraint.bits
+        regions = getattr(model._meta, "tidb_pre_split_regions", None)
+        if regions is not None:
+            # TiDB uses 15 for larger values, without an error.
+            if not is_shard_bits(regions):
+                raise ValueError(
+                    "Meta.tidb_pre_split_regions must be an integer between 0 and "
+                    "15, not %r." % (regions,)
+                )
+            sql += " PRE_SPLIT_REGIONS %d" % regions
         return sql, params
