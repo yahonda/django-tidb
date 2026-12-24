@@ -14,13 +14,44 @@
 from datetime import timedelta
 
 from django.core import checks
+from django.core.management.base import CommandError
+from django.db import DatabaseError, connections
 from django.db.backends.ddl_references import Columns, Statement, Table
+from django.db.migrations import CreateModel
 from django.db.models import BaseConstraint
+from django.db.models.signals import pre_migrate
 
-__all__ = ["TTL"]
+__all__ = ["TTL", "TiFlashReplica"]
 
 
-class TTL(BaseConstraint):
+class TableOption(BaseConstraint):
+    """
+    Base class for table options of TiDB that are set with ALTER TABLE.
+
+    They aren't constraints. They're declared in Meta.constraints because
+    makemigrations detects the changes there. TiDB doesn't store the name.
+    Other databases ignore them.
+    """
+
+    def constraint_sql(self, model, schema_editor):
+        # A table option can't go into the column list of CREATE TABLE, so set
+        # it with ALTER TABLE after the table is created.
+        sql = self.create_sql(model, schema_editor)
+        if sql is not None:
+            schema_editor.deferred_sql.append(sql)
+        return None
+
+    def validate(self, model, instance, exclude=None, using=None):
+        # A table option doesn't restrict the values of a row.
+        pass
+
+    @staticmethod
+    def _is_tidb(connection):
+        # The vendor is "mysql" for TiDB as well.
+        return connection.display_name == "TiDB"
+
+
+class TTL(TableOption):
     """
     Let TiDB delete the rows of a table some time after the value of a column.
 
@@ -32,10 +63,6 @@ class TTL(BaseConstraint):
                     name="event_ttl",
                 ),
             ]
-
-    TTL is a table option of TiDB, not a constraint. It's declared in
-    Meta.constraints because makemigrations detects the changes there. TiDB
-    doesn't store the name. Other databases ignore the TTL.
     """
 
     def __init__(self, *, field, expire_after, name, enabled=True):
@@ -55,14 +82,6 @@ class TTL(BaseConstraint):
         self.field = field
         self.expire_after = expire_after
         self.enabled = enabled
-
-    def constraint_sql(self, model, schema_editor):
-        # A table option can't go into the column list of CREATE TABLE, so set
-        # the TTL with ALTER TABLE after the table is created.
-        sql = self.create_sql(model, schema_editor)
-        if sql is not None:
-            schema_editor.deferred_sql.append(sql)
-        return None
 
     def create_sql(self, model, schema_editor):
         if not self._is_tidb(schema_editor.connection):
@@ -90,10 +109,6 @@ class TTL(BaseConstraint):
             "ALTER TABLE %(table)s REMOVE TTL",
             table=Table(model._meta.db_table, schema_editor.quote_name),
         )
-
-    def validate(self, model, instance, exclude=None, using=None):
-        # Any value is valid: the TTL only decides when the row is deleted.
-        pass
 
     def check(self, model, connection):
         errors = model._check_local_fields({self.field}, "constraints")
@@ -158,11 +173,6 @@ class TTL(BaseConstraint):
             )
         ]
 
-    @staticmethod
-    def _is_tidb(connection):
-        # The vendor is "mysql" for TiDB as well.
-        return connection.display_name == "TiDB"
-
     def deconstruct(self):
         path, args, kwargs = super().deconstruct()
         kwargs["field"] = self.field
@@ -189,3 +199,155 @@ class TTL(BaseConstraint):
             self.name,
             "" if self.enabled else " enabled=False",
         )
+
+
+class TiFlashReplica(TableOption):
+    """
+    Keep columnar copies of the table on TiFlash.
+
+        class Meta:
+            constraints = [TiFlashReplica(count=2, name="event_tiflash")]
+
+    TiDB makes the copies in the background, after the migration. A count of 0
+    deletes them, and so does removing the TiFlashReplica from the model.
+    """
+
+    def __init__(self, *, count, name):
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise ValueError("TiFlashReplica.count must be an integer of zero or more.")
+        super().__init__(name=name)
+        self.count = count
+
+    def create_sql(self, model, schema_editor):
+        if not self._is_tidb(schema_editor.connection):
+            return None
+        sql = self._set_replica_sql(model, schema_editor, self.count)
+        # Django changes a constraint by removing it and adding it again. Don't
+        # remove the replicas in between: TiDB would have to copy all rows
+        # again.
+        removal = str(self._set_replica_sql(model, schema_editor, 0))
+        schema_editor.deferred_sql[:] = [
+            deferred
+            for deferred in schema_editor.deferred_sql
+            if str(deferred) != removal
+        ]
+        return sql
+
+    def remove_sql(self, model, schema_editor):
+        if self._is_tidb(schema_editor.connection):
+            # Run it at the end of the migration, unless create_sql() cancels
+            # it.
+            schema_editor.deferred_sql.append(
+                self._set_replica_sql(model, schema_editor, 0)
+            )
+        return None
+
+    @staticmethod
+    def _set_replica_sql(model, schema_editor, count):
+        return Statement(
+            "ALTER TABLE %(table)s SET TIFLASH REPLICA %(count)s",
+            table=Table(model._meta.db_table, schema_editor.quote_name),
+            count=count,
+        )
+
+    def check(self, model, connection):
+        if not self._is_tidb(connection):
+            return []
+        return self._check_single_replica(model)
+
+    @staticmethod
+    def _get_node_count(connection):
+        """
+        Return the number of TiFlash nodes, or None if it can't be read or
+        doesn't limit the number of replicas.
+        """
+        if connection.is_tidb_x:
+            # TiFlash stores the data in object storage, and its compute nodes
+            # come and go. TiDB accepts more replicas than nodes.
+            return None
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT COUNT(*) FROM information_schema.cluster_info "
+                    "WHERE type = 'tiflash'"
+                )
+                return cursor.fetchone()[0]
+        except DatabaseError:
+            # For example, the user doesn't have the PROCESS privilege.
+            return None
+
+    def _check_single_replica(self, model):
+        # Only the last one would take effect.
+        replicas = [c for c in model._meta.constraints if isinstance(c, TiFlashReplica)]
+        if len(replicas) < 2 or replicas[0] is not self:
+            return []
+        return [
+            checks.Error(
+                "A table can have only one TiFlashReplica, but the model has %d: %s."
+                % (len(replicas), ", ".join("'%s'" % r.name for r in replicas)),
+                obj=model,
+                id="django_tidb.E009",
+            )
+        ]
+
+    def deconstruct(self):
+        path, args, kwargs = super().deconstruct()
+        kwargs["count"] = self.count
+        return path, args, kwargs
+
+    def __eq__(self, other):
+        if isinstance(other, TiFlashReplica):
+            return self.name == other.name and self.count == other.count
+        return super().__eq__(other)
+
+    def __repr__(self):
+        return "<%s: count=%r name=%r>" % (
+            self.__class__.__qualname__,
+            self.count,
+            self.name,
+        )
+
+
+def check_tiflash_nodes(sender, using, plan, **kwargs):
+    """
+    Stop migrate before it changes anything if there are too few TiFlash nodes.
+
+    This is only for new tables. TiDB raises error 1105 after CREATE TABLE, so
+    the next migrate would fail because the table already exists. For an
+    existing table, the error of TiDB is enough.
+    """
+    connection = connections[using]
+    if not TableOption._is_tidb(connection):
+        return
+    replicas = [
+        replica
+        for migration, backwards in plan
+        # The signal is sent for each app.
+        if migration.app_label == sender.label and not backwards
+        for replica in _get_added_replicas(migration.operations)
+    ]
+    needed = max((replica.count for replica in replicas), default=0)
+    if not needed:
+        return
+    nodes = TiFlashReplica._get_node_count(connection)
+    if nodes is None or needed <= nodes:
+        return
+    raise CommandError(
+        "The TiDB cluster has %d TiFlash node(s), too few for: %s."
+        % (nodes, ", ".join(repr(r) for r in replicas if r.count > nodes))
+    )
+
+
+def _get_added_replicas(operations):
+    for operation in operations:
+        # SeparateDatabaseAndState
+        yield from _get_added_replicas(getattr(operation, "database_operations", ()))
+        if isinstance(operation, CreateModel):
+            for constraint in operation.options.get("constraints", ()):
+                if isinstance(constraint, TiFlashReplica):
+                    yield constraint
+
+
+# Migrations with a TiFlashReplica import this module, so the receiver is
+# connected when it's needed.
+pre_migrate.connect(check_tiflash_nodes, dispatch_uid="django_tidb.check_tiflash_nodes")
