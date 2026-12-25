@@ -78,6 +78,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 - [AUTO_RANDOM](#using-auto_random)
 - [AUTO_ID_CACHE](#using-auto_id_cache)
 - [TTL](#using-ttl)
+- [TiFlash replicas](#using-tiflash-replicas)
 - [Vector (Beta)](#vector-beta)
 
 ### Connecting over TLS
@@ -218,6 +219,36 @@ Before you use TTL, note the following:
 - Changing the TTL removes it and adds it again, so a `TTL_JOB_INTERVAL` that you set with SQL goes back to its default.
 - Other databases ignore the TTL.
 
+### Using TiFlash replicas
+
+[TiFlash](https://docs.pingcap.com/tidb/stable/tiflash-overview) keeps columnar copies of a table, which speed up analytical queries. To set the number of copies, add a `TiFlashReplica` to `Meta.constraints` of the model:
+
+```python
+from django.db import models
+from django_tidb.constraints import TiFlashReplica
+
+class Order(models.Model):
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+
+    class Meta:
+        constraints = [
+            TiFlashReplica(count=2, name="order_tiflash"),
+        ]
+```
+
+- `count`: the number of TiFlash replicas, as in `ALTER TABLE ... SET TIFLASH REPLICA`. `0` deletes them.
+- `name`: required by Django. TiDB doesn't store it.
+
+To change the number of replicas, edit `count` and run `makemigrations` and `migrate`. Removing the `TiFlashReplica` from the model also deletes the replicas.
+
+Before you use TiFlash replicas, note the following:
+
+- Except on TiDB Cloud Starter and Essential, the TiDB cluster needs at least `count` TiFlash nodes, in development and CI as well. Otherwise, `migrate` fails. If it would create the table, it stops before it changes anything. If the database user can't read the number of nodes (`information_schema.cluster_info`), `migrate` fails only after it has created the table.
+- TiDB Cloud Starter changes a `count` of 1 to 2.
+- TiDB makes the copies in the background, so they aren't available right after `migrate`. To see the progress, query [`information_schema.tiflash_replica`](https://docs.pingcap.com/tidb/stable/information-schema-tiflash-replica).
+- `VectorIndex` needs a TiFlash replica, and sets the number of replicas to 1 when the index is created. Don't set `count` to `0` for a table with a vector index: TiDB doesn't report an error.
+- Other databases ignore the `TiFlashReplica`.
+
 ### Vector (Beta)
 
 TiDB supports the vector data type on TiDB Cloud, and on TiDB Self-Managed from v8.4.0 (experimental). See [Vector Search Overview](https://docs.pingcap.com/tidb/stable/vector-search-overview/).
@@ -297,6 +328,7 @@ Test.objects.alias(distance=CosineDistance('embedding', [3, 1, 2])).filter(dista
 - `django_tidb.E006`: The `field` of a `TTL` isn't a date or datetime column.
 - `django_tidb.E007`: A table can have only one TTL.
 - `django_tidb.E008`: TiDB doesn't support TTL on a table that a foreign key refers to.
+- `django_tidb.E009`: A table can have only one `TiFlashReplica`.
 
 ## Supported versions
 
