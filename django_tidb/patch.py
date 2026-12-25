@@ -13,7 +13,7 @@
 
 from django.core import checks
 from django.db.models import options
-from django.db.migrations import state
+from django.db.migrations import RenameModel, state
 
 from .checks import check_pre_split_regions
 
@@ -40,6 +40,23 @@ def patch_model_options():
     state.DEFAULT_NAMES += TIDB_OPTIONS
 
 
+def patch_rename_model():
+    # RenameModel changes several tables, but the schema editor only sees one
+    # change at a time. Let it check all tables first.
+    database_forwards = RenameModel.database_forwards
+
+    def checked_database_forwards(self, app_label, schema_editor, from_state, to_state):
+        if hasattr(schema_editor, "check_rename_model"):
+            new_model = to_state.apps.get_model(app_label, self.new_name)
+            if self.allow_migrate_model(schema_editor.connection.alias, new_model):
+                old_model = from_state.apps.get_model(app_label, self.old_name)
+                schema_editor.check_rename_model(old_model, new_model)
+        database_forwards(self, app_label, schema_editor, from_state, to_state)
+
+    RenameModel.database_forwards = checked_database_forwards
+
+
 def monkey_patch():
     patch_model_options()
+    patch_rename_model()
     register_checks()

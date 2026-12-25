@@ -11,6 +11,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from django.db import NotSupportedError
+from django.db.backends.base.schema import _related_non_m2m_objects
 from django.db.backends.mysql.schema import (
     DatabaseSchemaEditor as MysqlDatabaseSchemaEditor,
 )
@@ -66,6 +68,95 @@ class DatabaseSchemaEditor(MysqlDatabaseSchemaEditor):
             self.execute(self._create_unique_sql(model, [field]))
         else:
             super().add_field(model, field)
+
+    def create_model(self, model):
+        super().create_model(model)
+        for constraint in model._meta.constraints:
+            if getattr(constraint, "add_after_create_model", False):
+                self.add_constraint(model, constraint)
+
+    def _alter_field(
+        self, model, old_field, new_field, old_type, new_type, *args, **kwargs
+    ):
+        if old_type != new_type:
+            self._check_related_cached_tables(model, old_field, new_field)
+        super()._alter_field(
+            model, old_field, new_field, old_type, new_type, *args, **kwargs
+        )
+
+    def _check_related_cached_tables(self, model, old_field, new_field):
+        # Django drops the foreign keys that refer to the column, changes the
+        # columns, and creates the foreign keys again. This is the condition of
+        # drop_foreign_keys in BaseDatabaseSchemaEditor._alter_field().
+        if not self.connection.features.supports_foreign_keys or not (
+            (old_field.primary_key and new_field.primary_key)
+            or (old_field.unique and new_field.unique)
+        ):
+            return
+        related = {
+            old_rel.related_model._meta.db_table
+            for old_rel, _ in _related_non_m2m_objects(old_field, new_field)
+        }
+        if related:
+            self._check_not_cached(
+                related | {model._meta.db_table},
+                "change the type of %s.%s" % (model._meta.label, old_field.name),
+            )
+
+    def delete_model(self, model):
+        # Django drops the tables of ManyToManyFields first.
+        if any(
+            field.remote_field.through._meta.auto_created
+            for field in model._meta.local_many_to_many
+        ):
+            self._check_not_cached(
+                {model._meta.db_table}, "delete %s" % model._meta.label
+            )
+        super().delete_model(model)
+
+    def check_rename_model(self, old_model, new_model):
+        # Django renames the table, and then creates the foreign keys that
+        # refer to it again.
+        if (
+            not self.connection.features.supports_foreign_keys
+            or old_model._meta.db_table == new_model._meta.db_table
+        ):
+            return
+        related = {
+            relation.related_model._meta.db_table
+            for relation in old_model._meta.related_objects
+            if getattr(relation.field, "db_constraint", False)
+            and not relation.many_to_many
+        }
+        if related:
+            self._check_not_cached(
+                related | {old_model._meta.db_table},
+                "rename %s" % old_model._meta.label,
+            )
+
+    def _check_not_cached(self, tables, action):
+        """
+        Stop before the first statement if a later one would fail.
+
+        TiDB raises error 8242 for DDL on a cached table. That's enough if it's
+        the first statement of an operation, but otherwise the operation would
+        stop halfway.
+        """
+        if self.collect_sql:
+            return
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = DATABASE() AND create_options LIKE %s",
+                ["%cached=on%"],
+            )
+            cached = tables.intersection(row[0] for row in cursor.fetchall())
+        if cached:
+            raise NotSupportedError(
+                "Can't %s because TiDB doesn't support DDL on cached tables: %s. "
+                "Remove the CachedTable in a separate migration first."
+                % (action, ", ".join(sorted(cached)))
+            )
 
     # " CLUSTERED" or " NONCLUSTERED" while table_sql() runs.
     _pk_suffix = ""
