@@ -41,6 +41,26 @@ class TableOption(BaseConstraint):
             schema_editor.deferred_sql.append(sql)
         return None
 
+    @staticmethod
+    def _drop_deferred_sql(model, schema_editor, template):
+        """
+        Drop the deferred statements that were made from the template for the
+        table of the model. Return whether there were any.
+        """
+        table = model._meta.db_table
+        kept = [
+            sql
+            for sql in schema_editor.deferred_sql
+            if not (
+                isinstance(sql, Statement)
+                and sql.template == template
+                and sql.references_table(table)
+            )
+        ]
+        dropped = len(kept) < len(schema_editor.deferred_sql)
+        schema_editor.deferred_sql[:] = kept
+        return dropped
+
     def validate(self, model, instance, exclude=None, using=None):
         # A table option doesn't restrict the values of a row.
         pass
@@ -111,14 +131,11 @@ class TTL(TableOption):
             return None
         # If the table is created in the same migration, the TTL isn't set yet.
         # Drop the deferred statement, or it would set the TTL after all.
-        table = model._meta.db_table
-        for sql in schema_editor.deferred_sql:
-            if self._is_ttl_statement(sql) and sql.references_table(table):
-                schema_editor.deferred_sql.remove(sql)
-                return None
+        if self._drop_deferred_sql(model, schema_editor, self.sql_set_ttl):
+            return None
         return Statement(
             "ALTER TABLE %(table)s REMOVE TTL",
-            table=Table(table, schema_editor.quote_name),
+            table=Table(model._meta.db_table, schema_editor.quote_name),
         )
 
     def check(self, model, connection):
@@ -187,9 +204,6 @@ class TTL(TableOption):
             )
         ]
 
-    def _is_ttl_statement(self, sql):
-        return isinstance(sql, Statement) and sql.template == self.sql_set_ttl
-
     def deconstruct(self):
         path, args, kwargs = super().deconstruct()
         kwargs["field"] = self.field
@@ -229,6 +243,8 @@ class TiFlashReplica(TableOption):
     deletes them, and so does removing the TiFlashReplica from the model.
     """
 
+    sql_set_replica = "ALTER TABLE %(table)s SET TIFLASH REPLICA %(count)s"
+
     def __init__(self, *, count, name):
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             raise ValueError("TiFlashReplica.count must be an integer of zero or more.")
@@ -238,20 +254,18 @@ class TiFlashReplica(TableOption):
     def create_sql(self, model, schema_editor):
         if not self._is_tidb(schema_editor.connection):
             return None
-        sql = self._set_replica_sql(model, schema_editor, self.count)
         # Django changes a constraint by removing it and adding it again. Don't
         # remove the replicas in between: TiDB would have to copy all rows
         # again.
-        removal = str(self._set_replica_sql(model, schema_editor, 0))
-        schema_editor.deferred_sql[:] = [
-            deferred
-            for deferred in schema_editor.deferred_sql
-            if str(deferred) != removal
-        ]
-        return sql
+        self._drop_deferred_sql(model, schema_editor, self.sql_set_replica)
+        return self._set_replica_sql(model, schema_editor, self.count)
 
     def remove_sql(self, model, schema_editor):
-        if self._is_tidb(schema_editor.connection):
+        if not self._is_tidb(schema_editor.connection):
+            return None
+        # If the table is created in the same migration, the replicas aren't
+        # set yet. Drop the deferred statement, or it would set them after all.
+        if not self._drop_deferred_sql(model, schema_editor, self.sql_set_replica):
             # Run it at the end of the migration, unless create_sql() cancels
             # it.
             schema_editor.deferred_sql.append(
@@ -259,10 +273,9 @@ class TiFlashReplica(TableOption):
             )
         return None
 
-    @staticmethod
-    def _set_replica_sql(model, schema_editor, count):
+    def _set_replica_sql(self, model, schema_editor, count):
         return Statement(
-            "ALTER TABLE %(table)s SET TIFLASH REPLICA %(count)s",
+            self.sql_set_replica,
             table=Table(model._meta.db_table, schema_editor.quote_name),
             count=count,
         )

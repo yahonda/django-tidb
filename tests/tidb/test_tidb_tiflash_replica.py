@@ -163,6 +163,16 @@ class TiFlashReplicaMigrationTests(TransactionTestCase):
         ]
         return migration
 
+    def make_create_and_change_migration(self, after):
+        """Create the table with two replicas, then change them to `after`."""
+        migration = self.make_migration(ProjectState(), self.state(replica(2)))
+        migration.operations.append(
+            migrations.RemoveConstraint("event", "event_tiflash")
+        )
+        if after:
+            migration.operations.append(migrations.AddConstraint("event", after))
+        return migration
+
     def collect_sql(self, before, after, reverse=False):
         """Return the TiFlash statements of the migration without running them."""
         migration = self.make_migration(before, after)
@@ -191,6 +201,16 @@ class TiFlashReplicaMigrationTests(TransactionTestCase):
                 self.assertEqual(
                     self.collect_sql(before, after, reverse=True),
                     [] if backwards is None else self.set_replica(backwards),
+                )
+
+    def test_create_and_change_in_one_migration(self):
+        for after, expected in ((None, []), (replica(1), self.set_replica(1))):
+            with self.subTest(after=after):
+                migration = self.make_create_and_change_migration(after)
+                with connection.schema_editor(collect_sql=True) as editor:
+                    migration.apply(ProjectState(), editor)
+                self.assertEqual(
+                    [sql for sql in editor.collected_sql if "TIFLASH" in sql], expected
                 )
 
     def test_no_change(self):
@@ -257,4 +277,13 @@ class TiFlashReplicaMigrationTests(TransactionTestCase):
         self.migrate(one, two)
         self.assertEqual(self.get_count(), 2)
         self.migrate(one, two, reverse=True)
+        self.assertEqual(self.get_count(), 1)
+
+    def test_create_and_change_count_in_one_migration(self):
+        if (TiFlashReplica._get_node_count(connection) or 0) < 2:
+            self.skipTest("The cluster has fewer than two TiFlash nodes.")
+        with connection.schema_editor() as editor:
+            self.make_create_and_change_migration(replica(1)).apply(
+                ProjectState(), editor
+            )
         self.assertEqual(self.get_count(), 1)
