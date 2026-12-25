@@ -67,8 +67,29 @@ class DatabaseSchemaEditor(MysqlDatabaseSchemaEditor):
         else:
             super().add_field(model, field)
 
+    # " CLUSTERED" or " NONCLUSTERED" while table_sql() runs.
+    _pk_suffix = ""
+
+    def _iter_column_sql(self, *args, **kwargs):
+        for part in super()._iter_column_sql(*args, **kwargs):
+            yield part + self._pk_suffix if part == "PRIMARY KEY" else part
+
+    def _pk_constraint_sql(self, columns):
+        return super()._pk_constraint_sql(columns) + self._pk_suffix
+
     def table_sql(self, model):
-        sql, params = super().table_sql(model)
+        clustered = getattr(model._meta, "tidb_clustered_index", None)
+        if clustered is not None and not isinstance(clustered, bool):
+            raise ValueError(
+                "Meta.tidb_clustered_index must be True or False, not %r."
+                % (clustered,)
+            )
+        if clustered is not None:
+            self._pk_suffix = " CLUSTERED" if clustered else " NONCLUSTERED"
+        try:
+            sql, params = super().table_sql(model)
+        finally:
+            self._pk_suffix = ""
         tidb_auto_id_cache = getattr(model._meta, "tidb_auto_id_cache", None)
         if tidb_auto_id_cache is not None:
             # The value is put into the DDL as it is, so accept only integers
