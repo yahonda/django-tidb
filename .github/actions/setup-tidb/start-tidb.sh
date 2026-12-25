@@ -118,8 +118,28 @@ if ! command -v tiup >/dev/null 2>&1; then
   fi
 fi
 
+# Usage: wait_for_tiflash
+# Waits until TIFLASH_COUNT TiFlash nodes have joined the cluster. Returns 1 if
+# they haven't after 60 seconds: `tiup playground` reports success even if
+# TiFlash didn't start, and the tests that need it would only be skipped.
+wait_for_tiflash() {
+  local count=0
+  for ((j = 0; j < 60; j += 2)); do
+    count="$(mysql --host 127.0.0.1 --port 4000 --user root \
+      --skip-column-names --execute "SELECT COUNT(*) FROM
+        information_schema.cluster_info WHERE type = 'tiflash'")" || count=0
+    if ((count >= TIFLASH_COUNT)); then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "Only $count of $TIFLASH_COUNT TiFlash nodes started."
+  return 1
+}
+
 # Start the playground once and wait for it.
-# Returns 0 when ready, 1 when the playground exited or timed out.
+# Returns 0 when ready, 1 when the playground exited or timed out, or when
+# TiFlash didn't start.
 start_once() {
   nohup tiup playground "$TIDB_VERSION" \
     --mode tidb \
@@ -133,7 +153,12 @@ start_once() {
   for ((i = 0; i < TIMEOUT_SECONDS; i += 5)); do
     if grep -q "TiDB Playground Cluster is started" "$LOG_FILE"; then
       echo "TiDB is ready after ${i}s."
-      return 0
+      if ((TIFLASH_COUNT == 0)) || wait_for_tiflash; then
+        return 0
+      fi
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 1
     fi
     if ! kill -0 "$pid" 2>/dev/null; then
       echo "tiup playground exited after ${i}s."
