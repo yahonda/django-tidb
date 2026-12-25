@@ -128,6 +128,53 @@ jobs:
           DJANGO_VERSION: ${{ matrix.django-version }}
           DJANGO_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shard-count }}
 
+  # The tidb tests with TiFlash. The tests job has no TiFlash, so the tests that
+  # need it are skipped there.
+  tiflash-tests:
+    # Scheduled runs only in the main repository, not in forks.
+    if: github.event_name != 'schedule' || github.repository == 'pingcap/django-tidb'
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version:
+          - '3.15'
+        django-version:
+          - 'main'
+
+    name: tiflash-py${{ matrix.python-version }}_django${{ matrix.django-version }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+          activate-environment: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmemcached-dev zlib1g-dev
+
+      - name: Setup TiDB with TiFlash
+        uses: ./.github/actions/setup-tidb
+        with:
+          tidb-version: v8.5.8
+          # Two nodes, to test changing the number of replicas.
+          tiflash: 2
+
+      - name: Run only the tidb tests
+        run: echo -n "tidb" > django_test_apps.txt
+
+      - name: Run tests
+        run: python run_testing_worker.py
+        env:
+          DJANGO_VERSION: ${{ matrix.django-version }}
+
   vector-tests:
     # Scheduled runs only in the main repository, not in forks.
     if: github.event_name != 'schedule' || github.repository == 'pingcap/django-tidb'
