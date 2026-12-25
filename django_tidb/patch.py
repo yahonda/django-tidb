@@ -11,10 +11,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from django.core import checks
 from django.db.models import options
 from django.db.migrations import state
 
-TIDB_OPTIONS = ("tidb_auto_id_cache", "tidb_clustered_index")
+from .checks import check_pre_split_regions
+
+TIDB_OPTIONS = (
+    "tidb_auto_id_cache",
+    "tidb_clustered_index",
+    "tidb_shard_row_id_bits",
+    "tidb_pre_split_regions",
+)
+
+
+def register_checks():
+    checks.register(check_pre_split_regions, checks.Tags.models)
 
 
 def patch_model_options():
@@ -30,3 +42,4 @@ def patch_model_options():
 
 def monkey_patch():
     patch_model_options()
+    register_checks()

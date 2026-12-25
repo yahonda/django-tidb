@@ -102,4 +102,20 @@ class DatabaseSchemaEditor(MysqlDatabaseSchemaEditor):
                     % (tidb_auto_id_cache,)
                 )
             sql += " AUTO_ID_CACHE %d" % tidb_auto_id_cache
+        for option in ("SHARD_ROW_ID_BITS", "PRE_SPLIT_REGIONS"):
+            name = "tidb_%s" % option.lower()
+            value = getattr(model._meta, name, None)
+            if value is None:
+                continue
+            # TiDB uses 15 for larger values, without an error.
+            if (
+                not isinstance(value, int)
+                or isinstance(value, bool)
+                or not 0 <= value <= 15
+            ):
+                raise ValueError(
+                    "Meta.%s must be an integer between 0 and 15, not %r."
+                    % (name, value)
+                )
+            sql += " %s %d" % (option, value)
         return sql, params
