@@ -217,33 +217,44 @@ class TiFlashReplicaMigrationTests(TransactionTestCase):
             with connection.schema_editor() as editor:
                 self.make_migration(before, after).apply(before.clone(), editor)
 
+    def migrate(self, before, after, reverse=False):
+        migration = self.make_migration(before, after)
+        with connection.schema_editor() as editor:
+            method = migration.unapply if reverse else migration.apply
+            method(before.clone(), editor)
+
+    def get_count(self):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT replica_count FROM information_schema.tiflash_replica "
+                "WHERE table_schema = DATABASE() AND table_name = %s",
+                [self.table],
+            )
+            row = cursor.fetchone()
+            return row[0] if row else 0
+
     def test_migrate(self):
         if not connection.is_tidb_x and not TiFlashReplica._get_node_count(connection):
             self.skipTest("The cluster has no TiFlash node.")
 
-        def migrate(before, after, reverse=False):
-            migration = self.make_migration(before, after)
-            with connection.schema_editor() as editor:
-                method = migration.unapply if reverse else migration.apply
-                method(before.clone(), editor)
-
-        def get_count():
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    "SELECT replica_count FROM information_schema.tiflash_replica "
-                    "WHERE table_schema = DATABASE() AND table_name = %s",
-                    [self.table],
-                )
-                row = cursor.fetchone()
-                return row[0] if row else 0
-
         none, one = self.state(), self.state(replica())
-        migrate(ProjectState(), one)
-        self.assertEqual(get_count(), 1)
-        migrate(one, none)
-        self.assertEqual(get_count(), 0)
-        migrate(one, none, reverse=True)
-        self.assertEqual(get_count(), 1)
+        self.migrate(ProjectState(), one)
+        self.assertEqual(self.get_count(), 1)
+        self.migrate(one, none)
+        self.assertEqual(self.get_count(), 0)
+        self.migrate(one, none, reverse=True)
+        self.assertEqual(self.get_count(), 1)
         # A new name removes the replica and adds it again.
-        migrate(one, self.state(replica(name="renamed")))
-        self.assertEqual(get_count(), 1)
+        self.migrate(one, self.state(replica(name="renamed")))
+        self.assertEqual(self.get_count(), 1)
+
+    def test_change_count(self):
+        if (TiFlashReplica._get_node_count(connection) or 0) < 2:
+            self.skipTest("The cluster has fewer than two TiFlash nodes.")
+        one, two = self.state(replica()), self.state(replica(2))
+        self.migrate(ProjectState(), one)
+        self.assertEqual(self.get_count(), 1)
+        self.migrate(one, two)
+        self.assertEqual(self.get_count(), 2)
+        self.migrate(one, two, reverse=True)
+        self.assertEqual(self.get_count(), 1)
