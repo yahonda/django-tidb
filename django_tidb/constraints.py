@@ -17,7 +17,7 @@ from django.core import checks
 from django.core.management.base import CommandError
 from django.db import DatabaseError, connections
 from django.db.backends.ddl_references import Columns, Statement, Table
-from django.db.migrations import CreateModel
+from django.db.migrations import CreateModel, SeparateDatabaseAndState
 from django.db.models import BaseConstraint
 from django.db.models.signals import pre_migrate
 
@@ -370,9 +370,9 @@ def check_tiflash_nodes(sender, using, plan, **kwargs):
 
 def _get_added_replicas(operations):
     for operation in operations:
-        # SeparateDatabaseAndState
-        yield from _get_added_replicas(getattr(operation, "database_operations", ()))
-        if isinstance(operation, CreateModel):
+        if isinstance(operation, SeparateDatabaseAndState):
+            yield from _get_added_replicas(operation.database_operations)
+        elif isinstance(operation, CreateModel):
             for constraint in operation.options.get("constraints", ()):
                 if isinstance(constraint, TiFlashReplica):
                     yield constraint

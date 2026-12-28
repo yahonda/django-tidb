@@ -112,6 +112,8 @@ class TiFlashNodeTests(TransactionTestCase):
         with nodes(0):
             self.pre_migrate(create(0))
             self.pre_migrate(migrations.CreateModel("Event", []))
+            # The db_functions tests of Django have a migration like this.
+            self.pre_migrate(mock.Mock())
             self.pre_migrate(create(2), backwards=True)
             self.pre_migrate(create(2), app_label="other")
             # TiDB raises an error for an existing table.
