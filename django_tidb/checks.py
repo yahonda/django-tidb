@@ -74,3 +74,47 @@ def check_clustered_index(app_configs, databases, **kwargs):
                 )
             )
     return warnings
+
+
+def check_pre_split_regions(app_configs, **kwargs):
+    """
+    Report values of Meta.tidb_pre_split_regions that TiDB ignores or lowers
+    without an error.
+    """
+    from .constraints import ShardRowIdBits
+    from .fields import BigAutoRandomField
+
+    if app_configs is None:
+        models = apps.get_models()
+    else:
+        models = [model for config in app_configs for model in config.get_models()]
+    errors = []
+    for model in models:
+        regions = getattr(model._meta, "tidb_pre_split_regions", None)
+        if not isinstance(regions, int) or model._meta.proxy or not model._meta.managed:
+            continue
+        shard_bits = 0
+        for constraint in model._meta.constraints:
+            if isinstance(constraint, ShardRowIdBits):
+                shard_bits = constraint.bits
+        if isinstance(model._meta.pk, BigAutoRandomField):
+            shard_bits = model._meta.pk.shard_bits
+            if not isinstance(shard_bits, int):
+                # BigAutoRandomField reports this itself.
+                continue
+        if regions <= shard_bits:
+            continue
+        if shard_bits:
+            msg = "tidb_pre_split_regions (%d) is larger than the shard bits (%d)." % (
+                regions,
+                shard_bits,
+            )
+            hint = "TiDB would use %d without an error." % shard_bits
+        else:
+            msg = "tidb_pre_split_regions has no effect on this table."
+            hint = (
+                "Use BigAutoRandomField for the primary key, or set "
+                "tidb_clustered_index = False and add a ShardRowIdBits."
+            )
+        errors.append(checks.Error(msg, hint=hint, obj=model, id="django_tidb.E010"))
+    return errors

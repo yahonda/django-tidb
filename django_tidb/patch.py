@@ -15,9 +15,13 @@ from django.core import checks
 from django.db.models import options
 from django.db.migrations import state
 
-from .checks import check_clustered_index
+from .checks import check_clustered_index, check_pre_split_regions
 
-TIDB_OPTIONS = ("tidb_auto_id_cache", "tidb_clustered_index")
+TIDB_OPTIONS = (
+    "tidb_auto_id_cache",
+    "tidb_clustered_index",
+    "tidb_pre_split_regions",
+)
 
 
 def patch_model_options():
@@ -33,6 +37,7 @@ def patch_model_options():
 
 def register_checks():
     checks.register(check_clustered_index, checks.Tags.database)
+    checks.register(check_pre_split_regions, checks.Tags.models)
 
 
 def monkey_patch():
