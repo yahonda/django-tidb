@@ -173,7 +173,7 @@ class MyModel(models.Model):
 
 But there are some limitations:
 
-- `tidb_auto_id_cache` can only affect the table creation, after that it will be ignored even if you change it.
+- `tidb_auto_id_cache` can only affect the table creation, after that it will be ignored even if you change it. `manage.py migrate` and `manage.py check --database default` report a table that doesn't match the option as `django_tidb.W002`.
 - `tidb_auto_id_cache` only affects the `AUTO_INCREMENT` column.
 - `tidb_auto_id_cache` must be an integer, such as `1`, not a string such as `"1"`. Django records the value in migration files as written, so if a migration file has it as a string, change it to an integer there too.
 
@@ -352,6 +352,7 @@ Test.objects.alias(distance=CosineDistance('embedding', [3, 1, 2])).filter(dista
 - `django_tidb.E008`: TiDB doesn't support TTL on a table that a foreign key refers to.
 - `django_tidb.E009`: A table can have only one `TiFlashReplica`.
 - `django_tidb.W001`: `tidb_clustered_index` doesn't match the primary key of the existing table. Only `manage.py migrate` and `manage.py check --database <alias>` report it, because it needs a query.
+- `django_tidb.W002`: `tidb_auto_id_cache` doesn't match `AUTO_ID_CACHE` of the existing table. It's reported by the same commands as `django_tidb.W001`.
 
 ## Supported versions
 
