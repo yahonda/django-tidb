@@ -1,8 +1,13 @@
+from unittest import mock
+
+from django.core.checks import Tags, run_checks
 from django.db import connection, migrations, models
 from django.db.migrations.state import ModelState, ProjectState
 from django.db.utils import DatabaseError
 from django.test import TransactionTestCase
+from django.test.utils import isolate_apps
 
+from django_tidb.checks import check_clustered_index
 from django_tidb.fields import BigAutoRandomField
 
 
@@ -125,3 +130,65 @@ class TiDBClusteredIndexTests(TransactionTestCase):
                 connection.introspection.get_primary_key_columns(cursor, self.table),
                 ["new"],
             )
+
+
+class TiDBClusteredIndexCheckTests(TransactionTestCase):
+    available_apps = ["tidb"]
+
+    def make_model(self, **options):
+        meta = type("Meta", (), {"app_label": "tidb", **options})
+        attrs = {"__module__": __name__, "Meta": meta}
+        return type("Clustered", (models.Model,), attrs)
+
+    def create_table(self, **options):
+        with isolate_apps("tidb"):
+            model = self.make_model(**options)
+        with connection.schema_editor() as editor:
+            editor.create_model(model)
+        self.addCleanup(self.drop_table, model)
+
+    def drop_table(self, model):
+        with connection.schema_editor() as editor:
+            editor.delete_model(model)
+
+    def check(self, **options):
+        with isolate_apps("tidb") as apps:
+            self.make_model(**options)
+            with mock.patch("django_tidb.checks.apps", apps):
+                return check_clustered_index(app_configs=None, databases=["default"])
+
+    def test_mismatch(self):
+        for clustered, pk_type in ((True, "CLUSTERED"), (False, "NONCLUSTERED")):
+            with self.subTest(table=pk_type):
+                self.create_table(tidb_clustered_index=clustered)
+                self.assertEqual(self.check(tidb_clustered_index=clustered), [])
+                (warning,) = self.check(tidb_clustered_index=not clustered)
+                self.assertEqual(warning.id, "django_tidb.W001")
+                self.assertEqual(
+                    warning.msg,
+                    "tidb_clustered_index is %s, but the primary key of the table "
+                    "'tidb_clustered' in the database 'default' is %s."
+                    % (not clustered, pk_type),
+                )
+                self.assertIn("Set the option to %s" % clustered, warning.hint)
+                self.doCleanups()
+
+    def test_no_query(self):
+        self.create_table(tidb_clustered_index=True)
+        with self.assertNumQueries(0):
+            self.assertEqual(self.check(), [])
+            self.assertEqual(self.check(tidb_clustered_index=None), [])
+            self.assertEqual(self.check(tidb_clustered_index=False, managed=False), [])
+            with mock.patch.object(connection, "display_name", "MySQL"):
+                self.assertEqual(self.check(tidb_clustered_index=False), [])
+
+    def test_table_does_not_exist(self):
+        self.assertEqual(self.check(tidb_clustered_index=False), [])
+
+    def test_registered(self):
+        self.create_table(tidb_clustered_index=True)
+        with isolate_apps("tidb") as apps:
+            self.make_model(tidb_clustered_index=False)
+            with mock.patch("django_tidb.checks.apps", apps):
+                warnings = run_checks(tags=[Tags.database], databases=["default"])
+        self.assertEqual([w.id for w in warnings], ["django_tidb.W001"])

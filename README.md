@@ -193,7 +193,7 @@ class MyModel(models.Model):
 
 But there are some limitations:
 
-- `tidb_clustered_index` only affects the table creation. After that it will be ignored even if you change it, because TiDB can't change it for an existing table.
+- `tidb_clustered_index` only affects the table creation. After that it will be ignored even if you change it, because TiDB can't change it for an existing table. `manage.py migrate` and `manage.py check --database default` report a table that doesn't match the option as `django_tidb.W001`.
 - `BigAutoRandomField` needs a clustered index, so it can't be used with `tidb_clustered_index = False`.
 - A migration can move the primary key to another field only if the table has a nonclustered primary key.
 - The tables that Django creates for a `ManyToManyField` don't have the option. To set it, define the table as a model and use it as `through`.
@@ -340,7 +340,7 @@ Test.objects.alias(distance=CosineDistance('embedding', [3, 1, 2])).filter(dista
 
 ## System checks
 
-`manage.py check` reports these errors of django-tidb, in addition to [the ones of Django](https://docs.djangoproject.com/en/dev/ref/checks/). To silence one, add its ID to [`SILENCED_SYSTEM_CHECKS`](https://docs.djangoproject.com/en/dev/ref/settings/#silenced-system-checks).
+`manage.py check` reports these errors and warnings of django-tidb, in addition to [the ones of Django](https://docs.djangoproject.com/en/dev/ref/checks/). To silence one, add its ID to [`SILENCED_SYSTEM_CHECKS`](https://docs.djangoproject.com/en/dev/ref/settings/#silenced-system-checks).
 
 - `django_tidb.E001`: `BigAutoRandomField` must define a `shard_bits` attribute.
 - `django_tidb.E002`: `BigAutoRandomField` `shard_bits` attribute must be an integer between 1 and 15.
@@ -351,6 +351,7 @@ Test.objects.alias(distance=CosineDistance('embedding', [3, 1, 2])).filter(dista
 - `django_tidb.E007`: A table can have only one TTL.
 - `django_tidb.E008`: TiDB doesn't support TTL on a table that a foreign key refers to.
 - `django_tidb.E009`: A table can have only one `TiFlashReplica`.
+- `django_tidb.W001`: `tidb_clustered_index` doesn't match the primary key of the existing table. Only `manage.py migrate` and `manage.py check --database <alias>` report it, because it needs a query.
 
 ## Supported versions
 

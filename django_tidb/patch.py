@@ -11,8 +11,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from django.core import checks
 from django.db.models import options
 from django.db.migrations import state
+
+from .checks import check_clustered_index
 
 TIDB_OPTIONS = ("tidb_auto_id_cache", "tidb_clustered_index")
 
@@ -28,5 +31,10 @@ def patch_model_options():
     state.DEFAULT_NAMES += TIDB_OPTIONS
 
 
+def register_checks():
+    checks.register(check_clustered_index, checks.Tags.database)
+
+
 def monkey_patch():
     patch_model_options()
+    register_checks()
